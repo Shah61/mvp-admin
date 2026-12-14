@@ -128,6 +128,11 @@ export const TOOL_DECLARATIONS = [
     parameters: { type: 'OBJECT', properties: { orderId: S('Order id.') }, required: ['orderId'] },
   },
   {
+    name: 'redirect_to_menu',
+    description: 'Only for a message with nothing to do with eating or ordering here (see SCOPE). Never for questions about food, allergies, halal, paying, the order or its status: answer those. Shows menu buttons under your one short sentence; never answer the off-topic request itself.',
+    parameters: { type: 'OBJECT', properties: {} },
+  },
+  {
     name: 'call_staff',
     description: 'Ask a human crew member to come to the table.',
     parameters: { type: 'OBJECT', properties: { reason: S('Short reason for the crew.') } },
@@ -146,7 +151,7 @@ function toJsonSchema(s: Schema): Schema {
 }
 
 /** Tools the LLM gets: food ordering only (no crew calls). Paid orders are final. */
-const LLM_TOOLS = new Set(['add_to_order', 'ask_item', 'update_order_item', 'remove_from_order', 'clear_order', 'show_products', 'show_menu', 'show_order_review', 'submit_order', 'offer_deal', 'accept_deal', 'show_order_status'])
+const LLM_TOOLS = new Set(['add_to_order', 'ask_item', 'update_order_item', 'remove_from_order', 'clear_order', 'show_products', 'show_menu', 'show_order_review', 'submit_order', 'offer_deal', 'accept_deal', 'show_order_status', 'redirect_to_menu'])
 
 /** The same tools in the OpenAI function-calling format used by OpenRouter. */
 export const OPENAI_TOOLS = TOOL_DECLARATIONS.filter((t) => LLM_TOOLS.has(t.name)).map((t) => ({

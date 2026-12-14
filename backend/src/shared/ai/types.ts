@@ -160,6 +160,8 @@ export interface ChatMessage {
   /** Quick replies offered after this message. */
   suggestions?: Suggestion[]
   usage?: TokenUsage
+  /** The guest's message was not about food or their order; this reply only pointed back to the menu. */
+  offTopic?: boolean
 }
 
 export interface Suggestion {
@@ -196,6 +198,8 @@ export interface AgentReply {
   toolCalls: ToolCall[]
   suggestions?: Suggestion[]
   usage?: TokenUsage
+  /** Not about food or the order: the reply only points back to the menu. */
+  offTopic?: boolean
 }
 
 export interface OrderingAgent {

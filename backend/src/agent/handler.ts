@@ -14,6 +14,8 @@ import { isOrderable, stockLeft, stockNeeds } from '@/lib/stock'
 import type { AppliedDeal } from '@/data/types'
 import { buildSystemPrompt } from '@/ai/systemPrompt'
 import { detectLanguage } from '@/ai/mock/language'
+import { soundsLikeFood } from '@/ai/mock/mockAgent'
+import { say } from '@/ai/copy'
 import { OPENAI_TOOLS } from '@/ai/tools'
 import type { AddItemArgs, AgentContext, TokenUsage } from '@/ai/types'
 import type { AgentEnv } from '../env'
@@ -238,7 +240,24 @@ export function stripEmoji(text: string): string {
 }
 
 /** The Yes/No summary carries its own question: no extra call just for words. */
-const SELF_EXPLAINING = new Set(['show_order_review'])
+const SELF_EXPLAINING = new Set(['show_order_review', 'redirect_to_menu'])
+
+/** What an off-topic reply may still show: the way back to food. */
+const REDIRECT_KEEPS = new Set(['redirect_to_menu', 'show_products', 'show_menu'])
+
+/** Code, or pieces of our own prompt, in a waiter's reply mean the model left the script. */
+export function offScript(text: string, key: string): boolean {
+  if (/```|<\/?script\b|\b(?:def|function)\s+\w+\s*\(/i.test(text) || /\bSELECT\b.*\bFROM\b/.test(text)) return true
+  if (/YOUR JOB|SCOPE: FOOD|STD meal|MENU \(id|CURRENT ORDER \(|PAID ORDERS FOR/.test(text)) return true
+  return key.length > 8 && text.includes(key)
+}
+
+/** At most two short sentences, or null when the model wrote more than a waiter would. */
+export function shortLine(text: string): string | null {
+  const sentences = text.match(/[^.!?。！？]+[.!?。！？]+|[^.!?。！？]+$/g)?.map((x) => x.trim()).filter(Boolean) ?? []
+  const line = sentences.slice(0, 2).join(' ')
+  return line && line.length <= 200 ? line : null
+}
 
 /** The order as it will be once the browser runs this turn's tools, so deal checks see new items. */
 interface SimCart {
@@ -253,6 +272,8 @@ interface SimCart {
   asked: number
   /** What the guest typed recently, lowercased: mode/size/flavour must be quoted from here. */
   guestWords: string
+  /** The free rule-based parser found food or the order in the guest's message: never treat it as off-topic. */
+  foodish: boolean
   /** Options backed by a quote this turn, per product. */
   verified: Map<string, Record<string, unknown>>
 }
@@ -392,6 +413,7 @@ function checkTool(name: string, args: Record<string, unknown>, sim: SimCart): {
       return { result: "Buttons shown. Wait for the customer's answer.", args }
     case 'show_order_review':
       if (sim.asked) return { result: 'Not shown: an item question is open. Wait for that answer first.', args: null }
+      if (!sim.lines.length) return { result: "Not shown: the current order is empty, so there is nothing to review. Ask what they'd like (paid orders are in PAID ORDERS).", args: null }
       return { result: 'Order review with Yes / No buttons is shown. Wait for the guest.', args }
     case 'submit_order':
       if (sim.asked) return { result: 'Not opened: an item question is open. Wait for that answer first.', args: null }
@@ -403,6 +425,9 @@ function checkTool(name: string, args: Record<string, unknown>, sim: SimCart): {
       return { result: 'Payment card is open (DuitNow QR, card, e-wallet). The kitchen gets the order once the guest pays.', args }
     case 'call_staff':
       return { result: 'A crew member has been notified.', args }
+    case 'redirect_to_menu':
+      if (sim.foodish) return { result: 'Not shown: this message is about the food or the order, so it is in scope. Answer it normally (allergens and halal: suggest the crew at the counter).', args: null }
+      return { result: 'Menu buttons are shown. Reply with one short friendly sentence that you can only help with food and their order here. Do not answer the request.', args: {} }
     default:
       return { result: 'Done.', args }
   }
@@ -435,6 +460,13 @@ export async function handleAgent(body: unknown, env: AgentEnv, ip: string): Pro
     openOffers: req.ctx.cart.openOffers ?? [],
     asked: 0,
     verified: new Map(),
+    foodish: (() => {
+      try {
+        return soundsLikeFood(req.text, req.ctx)
+      } catch {
+        return false
+      }
+    })(),
     guestWords: [req.text, ...req.history.filter((h) => h.role === 'user').slice(-3).map((h) => h.content)].join('\n').toLowerCase(),
   }
   let hintGiven = ''
@@ -581,11 +613,30 @@ export async function handleAgent(body: unknown, env: AgentEnv, ip: string): Pro
     if (best) toolCalls.push({ name: 'offer_deal', args: { dealId: best.deal.id } })
   }
 
+  // Off-topic guard. The model flags off-topic messages with redirect_to_menu; code keeps that reply short and on
+  // food. A reply carrying code or pieces of the prompt is replaced, whatever the model flagged.
+  const guestLang = detectLanguage(req.text, req.ctx.lang).lang
+  let text = texts.join(' ')
+  let calls = toolCalls
+  const changed = calls.some((t) => MUTATING.has(t.name) || t.name === 'submit_order')
+  if (offScript(text, key)) {
+    console.warn('[agent] off-script reply replaced')
+    text = changed ? '' : say(guestLang, 'offTopic')
+    if (!changed) calls = [{ name: 'redirect_to_menu', args: {} }]
+  } else if (calls.some((t) => t.name === 'redirect_to_menu')) {
+    // Food and something else in one message: the food part wins and the order tools stay.
+    if (changed) calls = calls.filter((t) => t.name !== 'redirect_to_menu')
+    else {
+      calls = calls.filter((t) => REDIRECT_KEEPS.has(t.name))
+      text = shortLine(text) ?? say(guestLang, 'offTopic')
+    }
+  }
+
   // Nothing usable (unreadable answer, or the model said nothing): let the guest app
   // show its "try again" message instead of an empty bubble.
-  if (!texts.join('').trim() && !toolCalls.length) {
+  if (!text.trim() && !calls.length) {
     console.error('[agent] empty or unreadable reply from the model')
     return { status: 502, body: { error: 'empty_reply', message: 'The AI waiter did not answer. Please try again.' } }
   }
-  return { status: 200, body: { text: texts.join(' '), toolCalls, usage, truncated } }
+  return { status: 200, body: { text, toolCalls: calls, usage, truncated } }
 }
