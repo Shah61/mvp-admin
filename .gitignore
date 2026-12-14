@@ -1,0 +1,38 @@
+# Dependencies and builds
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Secrets: never commit these (examples end in .example and are safe)
+.env
+.env.*
+!.env.example
+
+# Test output
+e2e/results/
+e2e/playwright-report/
+coverage/
+playwright-report/
+test-results/
+screenshots/
+*.tmp
+*.bak
+
+# Local tooling
+.claude/
+CLAUDE.md
+.codex/
+.agents/
+AGENTS.md
+.cursor/
+.cursorrules
+.github/copilot-instructions.md
+.DS_Store
+*.log
+.vercel
+
+# Local development checks (excluded from the deployment repository)
+/TESTING.md
+/backend/test/
+/backend/vitest.config.ts
+/e2e/
