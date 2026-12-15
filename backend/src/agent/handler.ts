@@ -348,6 +348,16 @@ function upgradeInstead(args: Record<string, unknown>, sim: SimCart): Checked | 
   return { ...checkTool('update_order_item', { lineId: line.id, patch }, sim), name: 'update_order_item' }
 }
 
+/**
+ * A change to a line the model already took off earlier in this reply: that's done, not "not in the order"
+ * (read as an error, it made the waiter tell the guest their Big Mac was never there).
+ */
+function goneNow(id: unknown, sim: SimCart): string | null {
+  const l = typeof id === 'string' ? sim.startLines.get(id) : undefined
+  if (!l || sim.lines.some((x) => x.id === l.id)) return null
+  return `Already done: ${lineTitle(l)} (lineId ${l.id}) was taken off earlier in this reply, so it is no longer in the order. Don't call this again; tell the guest it has been removed.`
+}
+
 const pick = (o: Record<string, unknown>, keys: string[]) => Object.fromEntries(keys.filter((k) => o[k] !== undefined).map((k) => [k, o[k]]))
 
 /**
@@ -556,6 +566,8 @@ interface SimCart {
   startIds: Set<string>
   /** Units of each line at the start of the turn, to tell a swap from an extra add. */
   startQty: Map<string, number>
+  /** The order's lines when the guest sent this message. */
+  startLines: Map<string, LineItem>
   /** Swap questions (ask_item) shown this turn for items the guest didn't name. */
   swapAsks: number
   /** Your previous reply, with the notes on what it showed and changed. */
@@ -905,7 +917,7 @@ function checkTool(name: string, args: Record<string, unknown>, sim: SimCart): C
     }
     case 'update_order_item': {
       const i = find(args.lineId)
-      if (i < 0) return { result: `Error: no line with lineId ${JSON.stringify(args.lineId)} in the current order.`, args: null }
+      if (i < 0) return { result: goneNow(args.lineId, sim) ?? `Error: no line with lineId ${JSON.stringify(args.lineId)} in the current order.`, args: null }
       const note = isObj(args.patch) && typeof args.patch.note === 'string' ? args.patch.note.toLowerCase() : ''
       const named = note && Object.values(PRODUCT_MAP).find((p) => p.id !== sim.lines[i].productId && note.includes(p.name.toLowerCase()))
       if (named) return { result: `Not changed: a note can't turn this item into ${named.name}. To swap, set its quantity to 0 and add or ask_item the new item.`, args: null }
@@ -971,7 +983,7 @@ function checkTool(name: string, args: Record<string, unknown>, sim: SimCart): C
     }
     case 'remove_from_order': {
       const i = find(args.lineId)
-      if (i < 0) return { result: `Error: no line with lineId ${JSON.stringify(args.lineId)} in the current order.`, args: null }
+      if (i < 0) return { result: goneNow(args.lineId, sim) ?? `Error: no line with lineId ${JSON.stringify(args.lineId)} in the current order.`, args: null }
       const qty = Number(args.quantity) || 0
       const wrong = wrongLine(i)
       if (wrong) return { result: wrong, args: null }
@@ -1228,6 +1240,7 @@ export async function handleAgent(body: unknown, env: AgentEnv, ip: string): Pro
     turnModes: new Map(),
     startIds: new Set(req.ctx.cart.lines.map((l) => l.id)),
     startQty: new Map(req.ctx.cart.lines.map((l) => [l.id, l.qty])),
+    startLines: new Map(req.ctx.cart.lines.map((l) => [l.id, l])),
     swapAsks: 0,
     prevAssistant: [...req.history].reverse().find((h) => h.role === 'assistant')?.content ?? '',
     allWords: [req.text, ...req.history.filter((h) => h.role === 'user').map((h) => h.content)].join('\n').toLowerCase(),

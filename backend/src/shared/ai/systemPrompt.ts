@@ -133,7 +133,7 @@ MEAL UPCHARGES (RM): drinks ${JSON.stringify(MEAL_DRINK_UPCHARGE)}; sides ${JSON
 MENU (id | name | category | RM price | options | tags | description)
 ${menuCatalogue()}
 
-CURRENT ORDER (not paid, not sent)
+CURRENT ORDER (not paid, not sent; as it was when the guest sent this message: your tool results this turn say what changed since)
 ${cart}${undo}
 
 PAID ORDERS FOR THIS TABLE
