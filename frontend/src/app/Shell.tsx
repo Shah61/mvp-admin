@@ -1,4 +1,5 @@
 import { NavLink, Outlet } from 'react-router'
+import { useEffect, useState } from 'react'
 import { ChefHat, ExternalLink, LogOut, Percent, ReceiptText, Settings, SlidersHorizontal, UtensilsCrossed } from 'lucide-react'
 import { useAuth } from '../lib/auth'
 import { useStore } from '../lib/store'
@@ -104,7 +105,8 @@ export function Shell() {
         ) : (
           <div className="mt-32 flex flex-col items-center gap-3 text-[14px] text-muted">
             <Spinner />
-            Loading your menu… <span className="text-[12.5px] text-faint">(the server may take up to a minute to wake up)</span>
+            Loading your menu…
+            <SlowHint />
           </div>
         )}
       </main>
@@ -134,4 +136,14 @@ export function PageHeader({ title, sub, actions }: { title: string; sub?: React
       {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
     </div>
   )
+}
+
+/** Only after a few seconds: most loads finish first, and then there is nothing to explain. */
+function SlowHint() {
+  const [show, setShow] = useState(false)
+  useEffect(() => {
+    const t = setTimeout(() => setShow(true), 4000)
+    return () => clearTimeout(t)
+  }, [])
+  return show ? <span className="text-[12.5px] text-faint">Waking the server up, this can take a few seconds…</span> : null
 }

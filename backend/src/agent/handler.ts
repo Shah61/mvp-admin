@@ -15,6 +15,7 @@ import type { AppliedDeal } from '@/data/types'
 import { buildSystemPrompt } from '@/ai/systemPrompt'
 import { detectLanguage } from '@/ai/mock/language'
 import { soundsLikeFood } from '@/ai/mock/mockAgent'
+import { parse, type ItemMention } from '@/ai/mock/parser'
 import { say } from '@/ai/copy'
 import { OPENAI_TOOLS } from '@/ai/tools'
 import type { AddItemArgs, AgentContext, TokenUsage } from '@/ai/types'
@@ -177,7 +178,15 @@ function verifiedChoices(args: Record<string, unknown>, sim: SimCart): Record<st
   const out = { ...args }
   const id = String(args.productId)
   const quote = typeof args.saidWords === 'string' ? args.saidWords.trim().toLowerCase() : ''
-  if (quote.length > 0 && sim.guestWords.includes(quote)) {
+  const said = sim.said.get(id)
+  if (said) {
+    // The parser read this item in the guest's latest message: its meal / size / flavour reading is what they said
+    // ("dua set" = meal; "a large coke" next to the meals doesn't make the meals large). Anything it didn't read is asked.
+    for (const k of ['mode', 'size', 'flavour'] as const) {
+      if (said[k] !== undefined) out[k] = said[k]
+      else delete out[k]
+    }
+  } else if (quote.length > 0 && sim.guestWords.includes(quote)) {
     // Backed by the guest's words: also lets the same item's other lines this turn ("two meals, one without onion") use it.
     sim.verified.set(id, { ...sim.verified.get(id), ...pick(out, ['mode', 'size', 'flavour']) })
   } else {
@@ -245,6 +254,58 @@ const SELF_EXPLAINING = new Set(['show_order_review', 'redirect_to_menu'])
 /** What an off-topic reply may still show: the way back to food. */
 const REDIRECT_KEEPS = new Set(['redirect_to_menu', 'show_products', 'show_menu'])
 
+/** Words that put what follows inside the meal named before it ("meal with large fries and coke"). */
+const WITH_WORDS = /\b(?:with|w\/|dengan|ngan)\b|配|加|跟/i
+
+/** An item the rule-based parser read; `inMeal` when it is that meal's side or drink rather than an item of its own. */
+type GuestItem = ItemMention & { inMeal?: string }
+
+/** Items the rule-based parser is sure the guest asked for in this message (not questions or removals). */
+function guestItems(text: string): GuestItem[] {
+  try {
+    const p = parse(text)
+    const items = p.items.filter((m) => !m.question && !m.removal && PRODUCT_MAP[m.productId])
+    return items.map((m) => {
+      const meal = m.mode === 'meal' ? undefined : items.filter((x) => x.mode === 'meal' && x.end <= m.start).pop()
+      return meal && WITH_WORDS.test(p.norm.slice(meal.end, m.start)) ? { ...m, inMeal: meal.productId } : m
+    })
+  } catch {
+    return []
+  }
+}
+
+/**
+ * What this turn's adds and questions are missing compared with the parser's reading of the guest's words.
+ * Only plain new orders are checked: a turn that also edits or removes lines is left to the model.
+ */
+export function orderGaps(mentions: GuestItem[], sim: SimCart, startIds: Set<string>, calls: { name: string; args: unknown }[]): string[] {
+  if (!mentions.length || calls.some((c) => c.name === 'update_order_item' || c.name === 'remove_from_order' || c.name === 'clear_order')) return []
+  const fresh = sim.lines.filter((l) => !startIds.has(l.id))
+  // Questions still open (an ask that turned into an add carries a lineId and is already in `fresh`).
+  const asked = calls.filter((c) => c.name === 'ask_item' && !(c.args as { lineId?: string }).lineId).map((c) => c.args as Partial<LineItem> & { quantity?: number })
+  const gaps: string[] = []
+  const qtyOf = new Map<string, number>()
+  for (const m of mentions) if (!m.inMeal) qtyOf.set(m.productId, (qtyOf.get(m.productId) ?? 0) + m.qty)
+  for (const [id, want] of qtyOf) {
+    const p = PRODUCT_MAP[id]
+    const left = stockLeft(p)
+    if (!isOrderable(p) || (left !== null && left < want)) continue // sold out or short: the stock rules already answered
+    const have = fresh.filter((l) => l.productId === id).reduce((n, l) => n + l.qty, 0) + asked.filter((a) => a.productId === id).reduce((n, a) => n + (Number(a.quantity) || 1), 0)
+    const m = mentions.find((x) => x.productId === id && !x.inMeal)!
+    const what = `${p.name}${m.mode === 'meal' ? ' meal' : ''}${m.size ? ` (${m.size === 'L' ? 'large' : 'medium'})` : ''}`
+    if (have === 0) gaps.push(`They asked for ${want}× ${what} as an item of its own (not a meal's drink or side); it is not in the order yet.`)
+    else if (mentions.filter((x) => x.productId === id).every((x) => x.qtyExplicit) && have !== want) {
+      const split = m.splits.length ? ` (${m.splits.map((g) => `${g.qty} with ${g.modifiers.join(', ')}`).join('; ')}; the rest plain)` : ''
+      gaps.push(
+        have < want
+          ? `They asked for ${want}× ${what}${split} in total; this turn has only ${have} (added or asked). Add or ask_item the missing ${want - have}.`
+          : `They asked for ${want}× ${p.name} in total; this turn has ${have}. Set the extra to the right quantity with update_order_item.`,
+      )
+    }
+  }
+  return gaps
+}
+
 /** Code, or pieces of our own prompt, in a waiter's reply mean the model left the script. */
 export function offScript(text: string, key: string): boolean {
   if (/```|<\/?script\b|\b(?:def|function)\s+\w+\s*\(/i.test(text) || /\bSELECT\b.*\bFROM\b/.test(text)) return true
@@ -274,6 +335,8 @@ interface SimCart {
   guestWords: string
   /** The free rule-based parser found food or the order in the guest's message: never treat it as off-topic. */
   foodish: boolean
+  /** What the free rule-based parser read in the guest's latest message, per product (only items it is sure of). */
+  said: Map<string, Pick<ItemMention, 'mode' | 'size' | 'flavour'>>
   /** Options backed by a quote this turn, per product. */
   verified: Map<string, Record<string, unknown>>
 }
@@ -467,8 +530,21 @@ export async function handleAgent(body: unknown, env: AgentEnv, ip: string): Pro
         return false
       }
     })(),
+    said: new Map(),
     guestWords: [req.text, ...req.history.filter((h) => h.role === 'user').slice(-3).map((h) => h.content)].join('\n').toLowerCase(),
   }
+  const mentions = guestItems(req.text)
+  for (const m of mentions) {
+    if (m.inMeal) {
+      // "meal with large fries": the size is the meal's.
+      const meal = sim.said.get(m.inMeal) ?? {}
+      if (m.size && !meal.size) sim.said.set(m.inMeal, { ...meal, size: m.size })
+      continue
+    }
+    sim.said.set(m.productId, { ...sim.said.get(m.productId), ...pick(m as unknown as Record<string, unknown>, ['mode', 'size', 'flavour']) })
+  }
+  const startIds = new Set(sim.lines.map((l) => l.id))
+  let crossChecks = 0
   let hintGiven = ''
   let mutated = false
   /** Adds from earlier steps of this turn, by configuration: a repeat in a later step is a model retry. */
@@ -596,6 +672,17 @@ export async function handleAgent(body: unknown, env: AgentEnv, ip: string): Pro
         const lastTool = messages[messages.length - 1] as { content: string }
         const best = hint.match(/DEALS THAT FIT \(prices checked\): ([^\s=]+)/)?.[1]
         lastTool.content += `\n${hint}\nNext: call offer_deal {"dealId":"${best}"} so the guest can choose on the card. Don't apply it yourself.`
+      }
+    }
+    // Check this turn's adds against what the parser read in the guest's words ("two meals and a large coke"):
+    // a missing item or a wrong count goes back to the model once, before it answers.
+    if (crossChecks < 2 && !last && raw.some((t) => t.function?.name === 'add_to_order' || t.function?.name === 'ask_item')) {
+      crossChecks++
+      const gaps = orderGaps(mentions, sim, startIds, toolCalls)
+      if (gaps.length) {
+        const lastTool = messages[messages.length - 1] as { content: string }
+        lastTool.content += `\nCHECK AGAINST THE GUEST'S WORDS: ${gaps.join(' ')} Fix the order now (add_to_order, ask_item, or update_order_item with the lineIds above), then reply with only what is really in the order.`
+        continue
       }
     }
     // Done when the model already wrote its reply (DeepSeek usually does), or when it
