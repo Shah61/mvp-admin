@@ -166,6 +166,14 @@ update categories set icon = 'general'
 alter table categories alter column icon set default 'general';
 `,
   },
+  {
+    version: 3,
+    name: 'order reference against duplicate orders on retry',
+    sql: `
+alter table orders add column client_ref text;
+create unique index orders_client_ref_idx on orders(session_id, client_ref) where client_ref is not null;
+`,
+  },
 ]
 
 export async function migrate(sql: Sql): Promise<number[]> {

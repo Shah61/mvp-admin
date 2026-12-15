@@ -74,6 +74,11 @@ for (const p of PRODUCTS) {
     if (!ALIAS_INDEX.has(k)) ALIAS_INDEX.set(k, p.id)
   }
 }
+// Plurals ("sundaes", "big macs", "cheeseburgers") read as the item.
+for (const [k, id] of [...ALIAS_INDEX]) {
+  if (!/[a-z]$/.test(k) || k.endsWith('s')) continue
+  for (const plural of [`${k}s`, `${k}es`]) if (!ALIAS_INDEX.has(plural)) ALIAS_INDEX.set(plural, id)
+}
 const ALL_ALIASES = [...ALIAS_INDEX.keys()]
 
 const drinkIds = () => new Set(PRODUCTS.filter((p) => p.category === 'drinks' || p.category === 'mccafe').map((p) => p.id))

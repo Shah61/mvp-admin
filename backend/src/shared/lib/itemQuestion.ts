@@ -7,16 +7,16 @@ import { lineTotal, sizeWord } from './pricing'
 import { uid } from './id'
 
 // Questions about an item the guest didn't fully specify, built from menu data:
-// ala carte or meal, meal size and side/drink, or a size for fries/drinks.
+// a flavour, ala carte or meal (with the meal's price per size), or a size for fries/drinks.
 // The AI decides to ask (ask_item); prices on the buttons always come from here.
 
-export type ItemGap = 'flavour' | 'mode' | 'parts' | 'size'
+export type ItemGap = 'flavour' | 'mode' | 'size'
 
 export function itemGap(a: AddItemArgs): ItemGap | null {
   const p = getProduct(a.productId)
   if (p.flavours?.length && !a.flavour) return 'flavour'
   if (p.meal && !p.meal.only && !a.mode) return 'mode'
-  if (p.meal && (a.mode === 'meal' || p.meal.only) && !a.drinkId && !a.sideId) return 'parts'
+  // A meal with no size, side or drink named is a Medium with the default side and drink: nothing to ask.
   if (p.sizes && a.mode !== 'meal' && !a.size) return 'size'
   return null
 }
@@ -65,17 +65,7 @@ export function itemQuestion(a: AddItemArgs, lang: Lang): { title: string; optio
     return { title, options }
   }
 
-  // parts: meal chosen, side and drink not said. Adds the meal either way; "change" lets them say what.
-  const meal = { ...a, mode: 'meal' as const }
-  const names = { side: getProduct(p.meal!.defaultSide).name, drink: getProduct(p.meal!.defaultDrink).name }
-  const sizes = p.meal!.largeUpcharge && !a.size ? (['M', 'L'] as const) : ([a.size] as const)
-  for (const size of sizes) {
-    const m = { ...meal, size }
-    const keep = t('ask.keep', names)
-    options.push({ id: `${id}:keep-${size ?? 'M'}`, label: `${size && sizes.length > 1 ? `${sizeWord(lang, size)} · ` : ''}${keep} · ${rm(total(m))}`, actions: add(m), then: 'finish' })
-  }
-  options.push({ id: `${id}:change`, label: t('ask.change'), actions: add({ ...meal, size: a.size ?? 'M' }), reply: t('ask.changeReply'), focus: true })
-  return { title: `${title} · ${t('ask.parts', names)}`, options }
+  return null
 }
 
 /** "Is that all?" buttons: That's all opens the summary, Add more opens the message box. No AI call either way. */

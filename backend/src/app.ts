@@ -4,7 +4,7 @@ import { cors } from 'hono/cors'
 import { bodyLimit } from 'hono/body-limit'
 import { streamSSE } from 'hono/streaming'
 import { z, ZodError } from 'zod'
-import type { Config } from './env'
+import { isLocalTestDatabase, type Config } from './env'
 import type { Sql } from './db/client'
 import { isDbDown } from './db/client'
 import { CatalogStore, readCatalog } from './catalog/store'
@@ -107,7 +107,15 @@ export function createApp(sql: Sql, config: Config): App {
   app.get('/', (c) => c.text('Food ordering API. See /api/health.'))
   // Light check for the host's health probe and keep-alive pings: it never touches the database,
   // so the free database can still go to sleep when nobody is ordering.
-  app.get('/api/health', (c) => c.json({ ok: true, menuVersion: catalog.current()?.version ?? null, time: Date.now() }))
+  app.get('/api/health', (c) =>
+    c.json({
+      ok: true,
+      menuVersion: catalog.current()?.version ?? null,
+      time: Date.now(),
+      // Automated tests refuse to run unless this is true: a local database whose name says test or e2e.
+      ...(config.production ? {} : { testDb: isLocalTestDatabase(config.databaseUrl) }),
+    }),
+  )
   // Full check, database included: for you, not for automatic pingers.
   app.get('/api/health/db', async (c) => {
     let db = 'up'
@@ -186,6 +194,8 @@ export function createApp(sql: Sql, config: Config): App {
       /* handled as bad request */
     }
     const result = await handleAgent(body, config.agent, clientIp(c))
+    // Token counts, cost and timings are for local testing; the live site doesn't hand them to every guest.
+    if (config.production && result.body && typeof result.body === 'object') delete (result.body as { usage?: unknown }).usage
     return c.json(result.body as object, result.status as 200)
   })
 

@@ -51,7 +51,7 @@ export const W = {
     'nak', 'nk', 'mahu', 'mau', 'hendak', 'tambah', 'bagi', 'beri', 'order', 'pesan',
     '我要', '要', '来', '加', '点', '再来', '给我'],
   remove: ['remove', 'delete', 'take out', 'take off', 'drop', 'get rid of', "don't want", 'dont want', 'do not want', 'no more',
-    'buang', 'keluarkan', 'tak jadi', 'tak nak', 'tk nak', 'x nak', 'xnak', 'takmo', 'tak mahu', 'tak mau', 'batal', 'cancel',
+    'buang', 'keluarkan', 'tak jadi', 'tak nak', 'taknak', 'tknak', 'tanak', 'tk nak', 'x nak', 'xnak', 'takmo', 'tak mahu', 'tak mau', 'batal', 'cancel',
     '不要了', '不要', '去掉', '删除', '删掉', '拿掉', '取消', '退掉',],
   modify: ['make', 'change', 'switch', 'swap', 'replace', 'upsize', 'upgrade', 'turn', 'jadikan', 'jadi', 'tukar', 'ganti',
     'ubah', 'besarkan', '改', '换', '改成', '换成', '加大', '升级'],
@@ -125,12 +125,12 @@ export const CATEGORY_WORDS: Partial<Record<CategoryId, string[]>> = {
 }
 
 // ───────── Item configuration words ─────────
-export const SIZE_L = ['large', 'big size', 'bigger', 'upsize', 'upsized', 'upsize it', 'besar', 'saiz besar', 'large size',
+export const SIZE_L = ['large', 'big size', 'besau', 'bsar', 'bigger', 'upsize', 'upsized', 'upsize it', 'besar', 'saiz besar', 'large size',
   '大份', '大杯', '大的', '加大', '大一点']
 export const SIZE_M = ['medium', 'regular size', 'normal size', 'sederhana', 'saiz biasa', '中份', '中杯']
-export const MEAL_WORDS = ['meal', 'meals', 'set', 'combo', 'value meal', 'mcvalue', 'mcvalue meal', 'with fries and drink',
+export const MEAL_WORDS = ['meal', 'meals', 'set', 'sets', 'set meal', 'set meals', 'combo', 'combos', 'value meal', 'mcvalue', 'mcvalue meal', 'with fries and drink',
   '套餐', '套']
-export const ALACARTE_WORDS = ['ala carte', 'a la carte', 'alacarte', 'burger only', 'only the burger', 'just the burger',
+export const ALACARTE_WORDS = ['ala carte', 'a la carte', 'alacarte', 'ala cart', 'a la cart', 'ala kat', 'burger only', 'only the burger', 'just the burger',
   'no meal', 'not a meal', 'burger je', 'burger sahaja', 'burger saja', 'burger jer', 'ala carte je', '单点', '单买', '只要汉堡']
 
 export const FLAVOUR_WORDS: Record<string, string[]> = {
@@ -141,7 +141,7 @@ export const FLAVOUR_WORDS: Record<string, string[]> = {
 }
 
 const NEG_EN = ['no', 'without', 'hold the', 'minus', 'remove the', 'no need', "don't put", 'dont put', 'skip the', 'skip']
-const NEG_MS = ['tak nak', 'tk nak', 'x nak', 'xnak', 'takmo', 'tak mahu', 'tak mau', 'tanpa', 'tak payah', 'jangan', 'jgn',
+const NEG_MS = ['tak nak', 'taknak', 'tknak', 'tanak', 'tk nak', 'x nak', 'xnak', 'takmo', 'tak mahu', 'tak mau', 'tanpa', 'tak payah', 'jangan', 'jgn',
   'tak letak', 'jangan letak', 'tak perlu', 'buang', 'tak pakai', 'xmo', 'tanak']
 const NEG_ZH = ['不要', '不加', '去', '免', '走', '别加', '不放', '去掉']
 

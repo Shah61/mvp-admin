@@ -4,6 +4,7 @@
 
 const S = (description: string) => ({ type: 'STRING', description })
 const N = (description: string) => ({ type: 'INTEGER', description })
+const NUM = (description: string) => ({ type: 'NUMBER', description })
 
 const itemProps = {
   productId: S('Product id from the menu catalogue, e.g. "spicy-chicken-mcdeluxe".'),
@@ -68,8 +69,49 @@ export const TOOL_DECLARATIONS = [
     parameters: { type: 'OBJECT', properties: { lineId: S('Line id.'), quantity: N('Units to remove; omit for all.') }, required: ['lineId'] },
   },
   {
+    name: 'ask_which',
+    description:
+      'Ask which item the guest means when their words, read with the whole chat, still fit more than one line in CURRENT ORDER ("that one", "it", "the drink", "the other one", "yang tu", "那个"). Not when the chat already settles it (whose item is whose, the item just talked about, the only line the change fits). Shows one button per line. Change nothing else in the same turn; make the change after they answer.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        question: S('One short question in the guest’s language, e.g. "Which one, the Big Mac set or the McChicken set?"'),
+        lineIds: { type: 'ARRAY', items: { type: 'STRING' }, description: 'lineIds from CURRENT ORDER that could be meant.' },
+      },
+      required: ['question', 'lineIds'],
+    },
+  },
+  {
+    name: 'undo_last_change',
+    description:
+      'Put the order back exactly as it was before the change your last reply made (code keeps the copy). Only when your last reply changed the order and the guest now takes that change back ("undo", "cancel that", "never mind", "tak jadi", "算了"), or first thing when you changed the wrong item. Never for a question, and never after a reply that only asked something.',
+    parameters: { type: 'OBJECT', properties: {} },
+  },
+  {
+    name: 'suggest_plan',
+    description:
+      'Price a whole suggestion before you present it: a meal plan for a group, the most for a budget, or one option of a comparison. Code prices every item, checks stock and the budget, and shows one card with the real total and an Add button. Nothing is added until the guest taps it or says yes.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        items: {
+          type: 'ARRAY',
+          items: {
+            type: 'OBJECT',
+            properties: { productId: itemProps.productId, quantity: itemProps.quantity, mode: itemProps.mode, size: itemProps.size, drinkId: itemProps.drinkId, sideId: itemProps.sideId, flavour: itemProps.flavour },
+            required: ['productId'],
+          },
+        },
+        budget: NUM('The guest’s budget in RM, if they gave one.'),
+        people: NUM('How many people the plan feeds, if they said.'),
+        drinks: { type: 'BOOLEAN', description: 'True when the guest wants drinks included (a drink for each person).' },
+      },
+      required: ['items'],
+    },
+  },
+  {
     name: 'clear_order',
-    description: 'Empty the current (unpaid) order, e.g. when the guest wants to start over.',
+    description: 'Empty the whole current (unpaid) order, only when the guest asks to remove everything or start over. Not for "never mind" or "cancel that" about one request.',
     parameters: { type: 'OBJECT', properties: {} },
   },
   {
@@ -151,7 +193,7 @@ function toJsonSchema(s: Schema): Schema {
 }
 
 /** Tools the LLM gets: food ordering only (no crew calls). Paid orders are final. */
-const LLM_TOOLS = new Set(['add_to_order', 'ask_item', 'update_order_item', 'remove_from_order', 'clear_order', 'show_products', 'show_menu', 'show_order_review', 'submit_order', 'offer_deal', 'accept_deal', 'show_order_status', 'redirect_to_menu'])
+const LLM_TOOLS = new Set(['add_to_order', 'ask_item', 'update_order_item', 'remove_from_order', 'ask_which', 'undo_last_change', 'suggest_plan', 'clear_order', 'show_products', 'show_menu', 'show_order_review', 'submit_order', 'offer_deal', 'accept_deal', 'show_order_status', 'redirect_to_menu'])
 
 /** The same tools in the OpenAI function-calling format used by OpenRouter. */
 export const OPENAI_TOOLS = TOOL_DECLARATIONS.filter((t) => LLM_TOOLS.has(t.name)).map((t) => ({

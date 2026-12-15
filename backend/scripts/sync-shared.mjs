@@ -20,6 +20,7 @@ export const SHARED_FILES = [
   'lib/id.ts',
   'lib/stock.ts',
   'lib/orderDiff.ts',
+  'lib/plan.ts',
   'ai/systemPrompt.ts',
   'ai/tools.ts',
   'ai/types.ts',

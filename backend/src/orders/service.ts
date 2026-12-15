@@ -84,6 +84,8 @@ export const NewOrderInput = z.object({
   deals: z.array(z.object({ dealId: z.string().max(80), lineIds: z.array(id40).max(30) })).max(10).default([]),
   /** What the guest saw. If the server's total differs (a price changed), the order is refused with the new total. */
   expectedTotal: z.number().min(0).max(100000).optional(),
+  /** The guest app's reference for this checkout. Sent again on a retry, it returns the order already made. */
+  clientRef: z.string().regex(/^[A-Za-z0-9_-]{6,64}$/).optional(),
 })
 export type NewOrder = z.infer<typeof NewOrderInput>
 
@@ -191,6 +193,8 @@ export class OrderService {
   }
 
   async create(input: NewOrder): Promise<Order> {
+    const already = input.clientRef ? await this.byClientRef(input.sessionId, input.clientRef) : null
+    if (already) return already
     await this.catalog.fresh()
     const lines = checkLines(input.lines)
     const gone = unavailable(lines)
@@ -207,18 +211,32 @@ export class OrderService {
       ? { method: input.payment.method as PayMethod, amount: total, paidAt: now, ref: `MOCK-${id.slice(-6).toUpperCase()}` }
       : null
 
-    const { row, stock, version } = await this.sql.begin(async (tx) => {
+    const made = await this.sql
+      .begin(async (tx) => {
       const stock = await moveStock(tx, negate(stockNeeds(lines)), 'order', id, `table ${input.table}`, true)
       const [{ n }] = await tx`select nextval('order_number_seq')::int as n`
       const [row] = await tx`
-        insert into orders (id, number, table_no, session_id, lines, note, total, status, lang, payment, deals, status_at)
+        insert into orders (id, number, table_no, session_id, lines, note, total, status, lang, payment, deals, status_at, client_ref)
         values (${id}, ${'A' + n}, ${input.table}, ${input.sessionId}, ${tx.json(priced as never)}, ${input.note || null}, ${total}, 'new', ${input.lang},
-          ${payment ? tx.json(payment as never) : null}, ${deals.length ? tx.json(deals as never) : null}, ${tx.json({ new: now })})
+          ${payment ? tx.json(payment as never) : null}, ${deals.length ? tx.json(deals as never) : null}, ${tx.json({ new: now })}, ${input.clientRef ?? null})
         returning *`
       const version = Object.keys(stock).length ? await bumpVersion(tx) : null
       return { row, stock, version }
-    })
+      })
+      .catch(async (e: unknown) => {
+        // The same checkout sent twice at once: the first one won and its stock was taken once; return it.
+        const dup = (e as { code?: string })?.code === '23505' && input.clientRef ? await this.byClientRef(input.sessionId, input.clientRef) : null
+        if (dup) return { dup }
+        throw e
+      })
+    if ('dup' in made) return made.dup
+    const { row, stock, version } = made
     return this.finish(rowToOrder(row), stock, version)
+  }
+
+  private async byClientRef(sessionId: string, clientRef: string): Promise<Order | null> {
+    const [row] = await this.sql`select * from orders where session_id = ${sessionId} and client_ref = ${clientRef}`
+    return row ? rowToOrder(row) : null
   }
 
   private async lockOrder(tx: Tx, orderId: string, actor: Actor): Promise<Order> {

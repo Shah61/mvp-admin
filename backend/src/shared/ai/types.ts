@@ -96,6 +96,10 @@ export type ToolCall =
   | { name: 'cancel_submitted_order'; args: { orderId: string } }
   | { name: 'call_staff'; args: { reason?: string } }
   | { name: 'select_option'; args: { optionId: string } }
+  /** "Which one do you mean?": one button per order line that could be meant. Nothing changes until they answer. */
+  | { name: 'ask_which'; args: { options: ChoiceOption[] } }
+  /** Puts the order back exactly as it was before the AI's latest change. */
+  | { name: 'undo_last_change'; args: Record<string, never> }
 
 export interface OrderChange {
   kind: 'added' | 'removed' | 'changed'
@@ -147,6 +151,12 @@ export interface TokenUsage {
   provider?: string
   /** Model calls made for this one reply. */
   steps?: number
+  /** Second-opinion checks for this reply (which item, undo, emptying the order): calls, time in ms, cost in USD. */
+  checks?: { calls: number; ms: number; cost: number }
+  /** Replies written again because they claimed a change that didn't happen. */
+  rewrites?: { calls: number; ms: number; cost: number }
+  /** Time the server spent on this reply, in ms. */
+  ms?: number
 }
 
 export interface ChatMessage {
@@ -184,6 +194,8 @@ export interface AgentContext {
   awaitingPayment?: boolean
   /** Unanswered choice buttons on the latest assistant message. */
   pendingChoices?: ChoiceOption[]
+  /** The order just before the AI's latest change, while the order is still as that change left it ("undo"). */
+  undo?: { lines: LineItem[]; deals: AppliedDeal[] }
   now: number
 }
 

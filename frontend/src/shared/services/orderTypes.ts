@@ -68,6 +68,8 @@ export interface OrderDraft {
   lang: Lang
   payment?: Payment
   deals?: OrderDeal[]
+  /** Same reference on a retry: the server returns the order it already made. */
+  clientRef?: string
 }
 
 /** A deal the guest accepted, as sent to the kitchen. */

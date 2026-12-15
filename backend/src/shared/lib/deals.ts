@@ -153,5 +153,9 @@ export function dealHints(lines: LineItem[], applied: AppliedDeal[] = [], declin
       ? `DEALS THAT FIT (prices checked): ${fits.map((f) => `${f.deal.id} = ${f.deal.name}, save RM${f.saving.toFixed(2)}`).join('; ')}`
       : 'DEALS THAT FIT: none',
   )
+  const declinedFits = ALL_DEALS.map((d) => fitFor(d.id, lines, applied)).filter(
+    (f): f is DealFit => !!f && !fits.some((x) => x.deal.id === f.deal.id) && (declined.includes(f.deal.id) || declined.includes(dealKey(f.deal.id, f.lineIds))),
+  )
+  if (declinedFits.length) out.push(`DECLINED EARLIER (offer again only if the guest asks for it now): ${declinedFits.map((f) => `${f.deal.id} = ${f.deal.name}`).join('; ')}`)
   return out.join('\n')
 }

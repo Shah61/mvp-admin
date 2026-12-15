@@ -55,3 +55,19 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): Config {
     },
   }
 }
+
+/**
+ * True only for a database on this computer whose name says it is for testing ("food_test", "food_e2e").
+ * Automated tests check this and refuse to run otherwise, so they can never write to the live database,
+ * even if DATABASE_URL is set wrong.
+ */
+export function isLocalTestDatabase(url: string): boolean {
+  try {
+    const u = new URL(url)
+    const host = u.hostname.replace(/^\[|\]$/g, '')
+    const name = decodeURIComponent(u.pathname.replace(/^\//, ''))
+    return ['localhost', '127.0.0.1', '::1'].includes(host) && /(?:^|[_-])(?:test|e2e)(?:$|[_-])/i.test(name)
+  } catch {
+    return false
+  }
+}
