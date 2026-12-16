@@ -279,6 +279,47 @@ function qtyProblem(args: Record<string, unknown>, sim: SimCart): string | null 
 /** A whole message that names only a kind of food: "burger pls", "nak air", "something sweet". */
 const GENERIC_ONLY = /^(?:(?:i want|i'?d like|give me|can i have|can i get|get me|nak|mau|mahu|bagi|one|a|an|\d+|dua|two|satu|some|any|ada)\s+)*(?:burgers?|chicken|ayam|drinks?|air|minuman|desserts?|sweets?|something(?: sweet| to drink| to eat)?|food|makanan|snacks?|sides?|汉堡|鸡肉?|饮料|喝的|甜品|吃的)(?:\s+(?:pls|plz|please|lah|la|boss|je|jer|ya|thanks?|thx))*\s*[.!?！。]*$/i
 
+/** Edit distance where swapping two neighbouring letters counts as one ("frise" → "fries"). */
+function typoDistance(a: string, b: string): number {
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)] as number[])
+  for (let j = 0; j <= b.length; j++) d[0][j] = j
+  for (let i = 1; i <= a.length; i++)
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost)
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1)
+    }
+  return d[a.length][b.length]
+}
+
+/** Common words that sit inside product names and say nothing on their own. */
+const NAME_FILLER = new Set(['big', 'the', 'and', 'with', 'set', 'meal', 'one', 'two', 'hot', 'iced', 'ice', 'egg', 'pie', 'cup', 'cone', 'top', 'mc', 'with'])
+
+/**
+ * Items the guest named with a typo or a voice slip the rule-based parser misses ("mcchiken", "big mag", "frise", "cok").
+ * Only used to tell that the guest did name an item, so a wrong guess just leaves the model's reading to stand.
+ */
+export function typoNamed(text: string): Set<string> {
+  const words = text.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter(Boolean)
+  const out = new Set<string>()
+  for (const p of PRODUCTS) {
+    for (const key of [p.name.replace(/\s*\([^)]*\)/g, ''), ...p.aliases]) {
+      const k = key.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim()
+      if (k.length < 4 || /[^\x00-\x7f]/.test(key)) continue
+      const n = k.split(' ').length
+      const max = k.length >= 8 ? 2 : 1
+      for (let i = 0; i + n <= words.length && !out.has(p.id); i++) {
+        const w = words.slice(i, i + n).join(' ')
+        if (NAME_FILLER.has(w) || w[0] !== k[0] || Math.abs(w.length - k.length) > max) continue
+        // Short names: a dropped, extra or swapped letter ("cok", "frise"), never a different letter ("code" isn't "coke").
+        if (k.length < 6 && w.length === k.length && [...w].sort().join('') !== [...k].sort().join('')) continue
+        if (typoDistance(w, k) <= max) out.add(p.id)
+      }
+    }
+  }
+  return out
+}
+
 /**
  * "My girlfriend doesn't eat beef": when the guest names no item, the model may swap in as many units
  * as it took off this turn, never an extra item on top. Items the guest names in full always pass.
@@ -396,17 +437,26 @@ const WITH_WORDS = /\b(?:with|w\/|dengan|ngan)\b|配|加|跟/i
 /** An item the rule-based parser read; `inMeal` when it is that meal's side or drink rather than an item of its own. */
 type GuestItem = ItemMention & { inMeal?: string }
 
+/** A drink or side that belongs to a meal the parser couldn't name ("a big mag meal with sprite"). */
+const UNNAMED_MEAL = '?'
+/** "Big Mac or Double Cheeseburger": two items given as alternatives, so the guest wants one of them, not both. */
+const OR_WORDS = /^\s*(?:,\s*)?(?:or|atau|ke|or maybe|maybe|或|或者|还是)\s*$/i
+
 /** Items the rule-based parser is sure the guest asked for in this message (not questions or removals). */
 function guestItems(text: string): GuestItem[] {
   try {
     const p = parse(text)
     const items = p.items.filter((m) => !m.question && !m.removal && PRODUCT_MAP[m.productId])
-    return items.map((m) => {
+    // Alternatives are the model's to settle (it picks one or asks); they aren't checked as an order for both.
+    const alternatives = new Set(items.flatMap((m, i) => (items[i + 1] && OR_WORDS.test(p.norm.slice(m.end, items[i + 1].start)) ? [m, items[i + 1]] : [])))
+    return items.filter((m) => !alternatives.has(m)).map((m) => {
       const own = !!PRODUCT_MAP[m.productId].meal
       // "the set one coke no ice": a drink or side the parser tied to a meal word belongs to that meal.
       if (!own && m.mode === 'meal') {
         const host = items.filter((x) => x.mode === 'meal' && PRODUCT_MAP[x.productId].meal && x.end <= m.start).pop() ?? items.find((x) => x.mode === 'meal' && PRODUCT_MAP[x.productId].meal)
         if (host) return { ...m, inMeal: host.productId }
+        // The meal word is there but its burger was misspelt: still that meal's drink or side, not an item of its own.
+        if (PRODUCTS.some((x) => x.meal && (x.meal.drinkChoices.includes(m.productId) || x.meal.sideChoices.includes(m.productId)))) return { ...m, inMeal: UNNAMED_MEAL }
       }
       const meal = m.mode === 'meal' ? undefined : items.filter((x) => x.mode === 'meal' && x.end <= m.start).pop()
       return meal && WITH_WORDS.test(p.norm.slice(meal.end, m.start)) ? { ...m, inMeal: meal.productId } : m
@@ -458,7 +508,7 @@ const MEAL_PART_WORDS = /\b(?:fries|fry|kentang|side|drinks?|air|minuman|coke|sp
 /** A question (about the food, the price or the order), not a request. */
 const ASKING = /[?？]\s*$|^\s*(?:is|are|does|do|what|what's|whats|which|how|tell me|show me|apa|berapa|ada tak|什么|哪|多少|有没有)\b/i
 /** Words that ask for something to be added or changed, even inside a question ("can I have…?", "可以加…吗？"). */
-const ORDERING = /\b(?:add|want|wanna|give|get me|can i get|could i get|i'?ll get|let me get|order|take|can i have|could i have|i'?ll have|i'?d like|let me have|make|need|put|nak|nk|mahu|mau|bagi|beri|tambah|pesan|ambil|dapat|tukar|change)\b|要|来|加|给我|点/i
+const ORDERING = /\b(?:add|want|wanna|give|gimme|can i hv|i'?ll take|kasi|get me|can i get|could i get|i'?ll get|let me get|order|take|can i have|could i have|i'?ll have|i'?d like|let me have|make|need|put|nak|nk|mahu|mau|bagi|beri|tambah|pesan|ambil|dapat|tukar|change)\b|要|来|加|给我|点/i
 /** "Make one of them a set", "the normal one a set", "satu je set": part of a group becomes a meal. */
 const ONE_OF_SET = /\b(?:one|1|satu|stu|se)\b(?: of (?:them|those|the \w+))?\s+(?:je |jer |sahaja )?(?:a |as a |jadi )?(?:set|meal|combo)\b|\bthe \w+ one (?:a |as a |into a )?(?:set|meal)\b|其中一个.{0,4}套餐|一个(?:做成|改成|要)?套餐/i
 /** The guest asks for the order's total. */
@@ -481,6 +531,39 @@ const REMOVE_WORDS = /\b(?:remove|cancel|delete|drop|buang|batal|keluarkan|tak\s
 const CHANGING = /\b(?:remove|cancel|delete|drop|buang|batal|keluarkan|without|tanpa|swap|replace|switch|upsize|keep|undo)\b|取消|去掉|不要|换|改/i
 /** The guest asks for one more of something they already have. */
 /** Keeping an item that is already in the order ("keep the Big Mac", "kekalkan", "保留"): not an order for another. */
+/** The guest means every line that fits: "double everything", "all the drinks to Milo", "both no ice". */
+const ALL_WORDS = /\b(?:all|every|everything|both|semua|semuanya|kedua-?dua|dua-?dua|setiap)\b|全部|所有|都/i
+/** "Everything except the fries": the words after it name what stays. */
+const EXCEPT_WORDS = /\b(?:except(?: for)?|but not|other than|apart from|besides|kecuali|selain(?: daripada)?)\b|除了/i
+/** Things only the crew can do (a person, complaints, sauces, cutlery, takeaway, bills): in scope, never off-topic. */
+const SERVICE_WORDS = /\b(?:person|human|staff|crew|manager|waiter|cashier|complain\w*|cold|soggy|wrong order|refund|sauce|sos|chilli|chili|ketchup|tissues?|napkins?|straws?|forks?|spoons?|cutlery|takeaway|take away|tapau|bungkus|split|separate(?:ly)?|bill|receipt|resit|pay|paid|bayar|payment|cash|tunai|toilet|tandas)\b|服务员|经理|打包|买单|结账|纸巾|辣椒酱|番茄酱|付款|现金/i
+/** Phrases with "all" that aren't about every line: "that's all", "all good", "itu semua", "semua sekali". */
+const NOT_BULK = /that'?s all|that is all|is that all|\ball (?:good|right|done|set|ok|okay|in)\b|\b(?:at|after) all\b|\b(?:itu|tu) (?:je |jer )?semua\b|semua sekali|就这些|都对/gi
+/** "Don't change all of them", "not both", "jangan tukar semua", "不要全部": never a bulk change. */
+const BULK_NEGATED = /n'?t\b|\b(?:not|never|no need|jangan|tak|tidak|bukan|takyah|tak payah|xpayah)\b|不|别|没/i
+
+/**
+ * Whether the guest's message is a plain bulk change that covers this line ("double everything", "all the drinks to
+ * Milo", "everything except the fries"): 'covered' (go ahead), 'kept' (named after "except": leave it), or null
+ * (not a plain bulk change: the usual which-item check decides). Questions, negations, take-backs and an "except"
+ * whose kept item can't be found in the order are never bulk changes.
+ */
+function bulkScope(line: LineItem, sim: SimCart): 'covered' | 'kept' | null {
+  const text = sim.text.replace(NOT_BULK, ' ')
+  if (!ALL_WORDS.test(text) || TAKE_BACK.test(text) || BULK_NEGATED.test(text) || HOLD_CHANGES.test(text)) return null
+  if (/[?？]/.test(text) || (ASKING.test(text.trim()) && !ORDERING.test(text) && !CHANGING.test(text))) return null
+  const cut = text.search(EXCEPT_WORDS)
+  if (cut < 0) return 'covered'
+  const kept = text.slice(cut)
+  const keptIds = new Set(sim.lines.map((l) => l.productId).filter((id) => mentionsProduct(kept, id) || typoNamed(kept).has(id)))
+  if (!keptIds.size) return null // "everything except my drink": unsure which line stays, so no shortcut
+  return keptIds.has(line.productId) ? 'kept' : 'covered'
+}
+
+/** The guest says they're done ordering ("X, that's all", "tu je", "就这些"). */
+const FINISHED = /\b(?:that'?s (?:all|it)|that is (?:all|it)|all good|done|finish(?:ed)?|nothing else|no more|enough|cukup|tu je|tu jer|itu je|itu jer|itu sahaja|je la|sahaja|dah siap|siap|habis|confirm|check ?out|bayar|pay|send|hantar|order now)\b|就这些|就这样|好了|够了|没了|结账|买单|下单/i
+/** A plain yes, in words or a thumbs-up. */
+const AFFIRM = /^(?:y|ya|yah|yes|yep|yup|yeah|ok|okay|okey|oke|k|kk|sure|confirm|go|go ahead|proceed|boleh|betul|can|okla|ok la|ok lah|ok boss|done|好|好的|可以|对|是|行|没问题|👍|👌|✅|🙏|👍🏻|👍🏼|👍🏽)[\s!.。！~]*$/iu
 const KEEP_WORDS = /\b(?:keep|kekal(?:kan)?|simpan|biar(?:kan)?)\b|保留|留着|不变/i
 const MORE_WORDS = /\b(?:another|more|again|lagi|satu lagi|also|too)\b|再|多一|还要|另/i
 
@@ -503,6 +586,8 @@ const INSTEAD_WORDS = /\b(?:instead|replace|swap|ganti|tukar|daripada)\b|代替|
 /** The guest corrects themself in the same message ("3 mcchicken eh actually 2"): their counts are the model's to read. */
 const SELF_CORRECTION = /\b(?:actually|wait|i mean|sorry|scratch that|no no|sebenarnya|tak jadi|eh tak|eh no|tukar)\b|其实|不对|改成|算了/i
 /** Words for a burger on its own, next to a meal word: the guest splits the same item ("one set one normal"). */
+/** The guest wants the item without its set: "no set", "burger only", "just the burger", "tak nak set", "不要套餐". */
+const NO_SET_WORDS = /\b(?:no (?:set|meal|combo)|not (?:a |as a )?(?:set|meal|combo)|without (?:the |a )?(?:set|meal|combo)|drop the (?:set|meal|combo)|just the (?:burger|item|\w+ burger)|on its own|by itself|alone|tak ?nak set|xnak set|tanpa set|bukan set)\b|不要套餐|不要餐|单点|单买|只要汉堡/i
 const ALONE_WORDS = /\b(?:normal|biasa|ala\s?cart|ala\s?carte|a\s?la\s?carte|ala\s?kat|single|burger\s+only|only\s+burger)\b|单点|单买/i
 /** Questions that need words, not just the summary card: the total, prices, a summary, advice. */
 const WANTS_WORDS = /\?|？|how much|total|berapa|jumlah|多少|总共|summar|suggest|recommend|cadang|remember|ingat|did (?:you|my)|tell me|what (?:am i|did i|i)|apa (?:saya|yang)|我点了/i
@@ -670,6 +755,11 @@ async function unclearTarget(name: string, args: Record<string, unknown>, sim: S
   const line = name === 'clear_order' ? undefined : sim.lines.find((l) => l.id === args.lineId)
   if (line && sim.settledLine === line.id) return null // the check just said the chat points to this line
   if (name !== 'clear_order' && (!line || !sim.startIds.has(line.id))) return null // a line added this turn: the model is finishing its own add
+  // "Double everything", "all the drinks to Milo", "remove everything except the fries": every line that fits is
+  // meant (minus the ones named after "except"), so there is nothing to ask about. Anything less plain goes on below.
+  const bulk = line ? bulkScope(line, sim) : null
+  if (bulk === 'covered') return null
+  if (bulk === 'kept') return `Not changed: the guest wants to keep ${lineWords(line!)}. Change only the other lines.`
   const cands = candidatesFor(name, args, sim)
   const patch = isObj(args.patch) ? args.patch : {}
   // Taking off something the guest didn't name is checked even when it is the only line: "change hers to chicken"
@@ -722,6 +812,7 @@ Clear: the guest's words name the item or its details (the product, set/meal or 
 Not clear: "that one", "it", "the drink", "the other one", "remove one" and the like when two or more of the lines could be meant and the chat does not settle which. If you are unsure, it is not clear.
 Whose is whose can be settled anywhere earlier in the chat (the waiter said "one for your girlfriend", the guest said "mine is the Big Mac"): then "hers", "mine", "my fries" point to that line. Ownership with two diners: the guest is one of them. Once the chat shows which line is the other person's ("hers", "my girlfriend's"), the guest's own ("mine", "my fries", "my set") is the other line of that kind; a line the waiter called "your Big Mac" or changed for "mine" is the guest's. Use this even if it was settled many messages ago.
 For making a set ala carte (the burger alone, which drops the set's side and drink): clear only if the guest wants the item without the set ("ala carte", "just the burger", "no set", "tak nak set", "单点"). Asking to remove only the drink or only the side is not clear: a set always has both.
+Every line that fits is meant when the guest says "all", "every", "everything", "both", "semua" or "全部" ("change all the drinks to Milo", "double everything"): clear. "Everything except X" means every line except X's.
 For emptying the order: clear only if the guest plainly wants everything removed. "Never mind" or "cancel that" about one request is not clear.
 For undoing (putting the order back as it was before the waiter's last change): clear only if the guest's latest message takes back that last change ("undo", "cancel that", "never mind", "tak jadi", "算了" right after it). A question, or a message about something else, is not clear.
 For asking which line (the waiter is about to ask the guest which one they mean): clear means the chat already settles which single line the guest means; give that lineId. If two or more lines still fit, it is not clear.
@@ -804,6 +895,8 @@ function checkTool(name: string, args: Record<string, unknown>, sim: SimCart): C
     if (pending && LAST_WORDS.test(sim.text) && REMOVE_WORDS.test(sim.text)) {
       return `Not removed: the last thing the guest asked for was ${pending}, which is still waiting on its buttons and is not in the order. Drop that question only, keep the order as it is, and tell them.`
     }
+    // "Remove everything except the fries": what's named is what stays; the which-line check already kept it.
+    if (line && EXCEPT_WORDS.test(sim.text) && bulkScope(line, sim) === 'covered') return null
     if (line?.mode === 'meal' && id && !sim.named.has(id) && MEAL_PART_WORDS.test(sim.text)) {
       return `Not removed: the guest talked about the meal's side or drink, not the whole ${PRODUCT_MAP[id]?.name ?? id} meal. A meal always comes with a side and a drink: say so, offer to swap the side or drink (name the choices) or to make the burger ala carte, and ask. Change nothing yet.`
     }
@@ -956,6 +1049,11 @@ function checkTool(name: string, args: Record<string, unknown>, sim: SimCart): C
         if (sim.named.has(want) || mentionsProduct(`${sim.text}\n${sim.prevAssistant}`, want)) continue
         const choices = (field === 'drinkId' ? meal.drinkChoices : meal.sideChoices).map((id) => PRODUCT_MAP[id]?.name ?? id).join(', ')
         return { result: `Not changed: the guest didn't ask for ${PRODUCT_MAP[want]?.name ?? want}. A set always comes with a ${kind}; never pick one for them. Say so, name the ${kind}s they can choose (${choices}), or offer the burger ala carte, and ask.`, args: null }
+      }
+      // "One of them without the drink": a set always has its drink and side, so it only becomes the burger alone when the
+      // guest says so. Otherwise ask; never guess. (Lines already in the order get the which-item check for this.)
+      if (patchNow.mode === 'alacarte' && sim.lines[i].mode === 'meal' && !sim.startIds.has(sim.lines[i].id) && !ALONE_WORDS.test(sim.text) && !NO_SET_WORDS.test(sim.text)) {
+        return { result: `Not changed: the guest didn't ask for the ${product?.name ?? 'item'} on its own. A set always comes with a side and a drink: say so in a few words and ask whether they want to keep the set or have the burger ala carte. Change nothing else for it.`, args: null }
       }
       try {
         const next = applyPatch(sim.lines[i], (isObj(args.patch) ? args.patch : {}) as Parameters<typeof applyPatch>[1])
@@ -1123,6 +1221,10 @@ function checkTool(name: string, args: Record<string, unknown>, sim: SimCart): C
       return { result: "Buttons shown. Wait for the customer's answer.", args }
     case 'show_order_review':
       if (sim.asked) return { result: 'Not shown: an item question is open. Wait for that answer first.', args: null }
+      // "30 cheeseburgers for my office": still ordering. The review comes when they say they're done.
+      if (sim.lines.some((l) => !sim.startIds.has(l.id)) && !FINISHED.test(sim.text)) {
+        return { result: 'Not shown: the guest is still ordering and did not say they are done. Say what you added and end with a short "Is that all?" in their language.', args: null }
+      }
       if (!sim.lines.length) return { result: "Not shown: the current order is empty, so there is nothing to review. Ask what they'd like (paid orders are in PAID ORDERS).", args: null }
       return { result: 'Order review with Yes / No buttons is shown. Wait for the guest.', args }
     case 'submit_order':
@@ -1222,7 +1324,7 @@ export async function handleAgent(body: unknown, env: AgentEnv, ip: string): Pro
     verified: new Map(),
     foodish: (() => {
       try {
-        return asksAboutButtons(req) || DIET_WORDS.test(req.text) || soundsLikeFood(req.text, req.ctx)
+        return asksAboutButtons(req) || DIET_WORDS.test(req.text) || SERVICE_WORDS.test(req.text) || soundsLikeFood(req.text, req.ctx)
       } catch {
         return false
       }
@@ -1231,7 +1333,7 @@ export async function handleAgent(body: unknown, env: AgentEnv, ip: string): Pro
     text: req.text,
     named: (() => {
       try {
-        return new Set(parse(req.text).items.map((i) => i.productId).filter((id) => !!PRODUCT_MAP[id]))
+        return new Set([...parse(req.text).items.map((i) => i.productId), ...typoNamed(req.text)].filter((id) => !!PRODUCT_MAP[id]))
       } catch {
         return new Set<string>()
       }
@@ -1283,6 +1385,7 @@ export async function handleAgent(body: unknown, env: AgentEnv, ip: string): Pro
   const mentions = guestItems(req.text)
   for (const m of mentions) {
     if (m.inMeal) {
+      if (m.inMeal === UNNAMED_MEAL) continue
       // "meal with large fries": the size is the meal's.
       const meal = sim.said.get(m.inMeal) ?? {}
       if (m.size && !meal.size) sim.said.set(m.inMeal, { ...meal, size: m.size })
@@ -1325,7 +1428,8 @@ export async function handleAgent(body: unknown, env: AgentEnv, ip: string): Pro
           tools: OPENAI_TOOLS,
           // The last allowed step must end with words for the guest.
           tool_choice: last ? 'none' : 'auto',
-          temperature: 0.4,
+          // Low: the same message should get the same handling every time.
+          temperature: 0.2,
           max_tokens: LIMITS.maxOutputTokens,
           // DeepSeek V4.1 Flash "thinks" at high effort by default; thinking is billed as output.
           reasoning: { effort: env.OPENROUTER_REASONING || 'none' },
@@ -1545,6 +1649,16 @@ export async function handleAgent(body: unknown, env: AgentEnv, ip: string): Pro
   if (hintGiven && !toolCalls.some((t) => t.name === 'offer_deal')) {
     const best = fittingDeals(sim.lines, sim.deals, [...sim.declined, ...sim.openOffers])[0]
     if (best) toolCalls.push({ name: 'offer_deal', args: { dealId: best.deal.id } })
+  }
+
+  // "👍", "ok", "boleh" right after the order review is the yes: the payment card opens, not the review again.
+  if (AFFIRM.test(req.text.trim()) && sim.prevAssistant.includes('showed order review') && !toolCalls.some((t) => t.name === 'submit_order' || MUTATING.has(t.name))) {
+    const pay = checkTool('submit_order', {}, sim)
+    if (pay.args) {
+      toolCalls.splice(0, toolCalls.length, ...toolCalls.filter((t) => t.name !== 'show_order_review'), { name: 'submit_order', args: pay.args })
+      // Words written for the review ("Shall I send it?") no longer fit: the payment card speaks for itself.
+      if (toolCalls.length === 1) texts.splice(0, texts.length)
+    }
   }
 
   // Asking which item they mean: nothing changes this turn, and the reply is that question.

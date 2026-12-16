@@ -267,7 +267,7 @@ export function parse(text: string): Parsed {
     }
     if (pick) {
       pick.used = true
-      it.qty = Math.min(pick.value, 20)
+      it.qty = Math.min(pick.value, 50) // the server takes up to 50 of an item
       it.qtyExplicit = true
     }
   })
